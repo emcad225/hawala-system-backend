@@ -1,0 +1,277 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  AGENT
+  ACCOUNTANT
+}
+
+enum BalanceCurrency {
+  USD
+  EUR
+  TRY
+}
+
+enum TransferStatus {
+  PENDING
+  IN_TRANSIT
+  ARRIVED_AT_OFFICE
+  COMPLETED
+  CANCELLED
+}
+
+enum BalanceTransactionType {
+  DEPOSIT
+  WITHDRAW
+  TRANSFER
+  REFUND
+}
+
+model User {
+  id       String @id @default(cuid())
+  fullName String
+  email    String @unique
+  phone    String @unique
+  password String
+
+  role     Role    @default(AGENT)
+  isActive Boolean @default(true)
+
+  // مؤقتًا للتوافق مع البيانات القديمة.
+  // المصدر المالي الجديد هو UserBalance.
+  balance Decimal @default(0) @db.Decimal(18, 2)
+
+  balances UserBalance[]
+
+  deliveryOfficeId String?
+  deliveryOffice   DeliveryOffice? @relation("OfficeUsers", fields: [deliveryOfficeId], references: [id])
+
+  resetToken       String?   @unique
+  resetTokenExpiry DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  transfers           Transfer[]           @relation("UserTransfers")
+  balanceTransactions BalanceTransaction[]
+  transferHistory     TransferHistory[]
+
+  performedBalanceTransactions BalanceTransaction[] @relation("BalanceTransactionActor")
+
+  verifiedTransfers   Transfer[] @relation("IdentityVerifiedBy")
+  dispatchedTransfers Transfer[] @relation("DispatchedBy")
+  arrivedTransfers    Transfer[] @relation("ArrivedAtOfficeBy")
+  receivedTransfers   Transfer[] @relation("ReceivedBy")
+
+  @@index([deliveryOfficeId])
+}
+
+model UserBalance {
+  id String @id @default(cuid())
+
+  userId   String
+  currency BalanceCurrency
+  balance  Decimal         @default(0) @db.Decimal(18, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, currency])
+  @@index([userId])
+  @@index([currency])
+}
+
+model Customer {
+  id         String  @id @default(cuid())
+  fullName   String
+  phone      String  @unique
+  nationalId String? @unique
+  address    String?
+  notes      String?
+  isActive   Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  sentTransfers     Transfer[] @relation("SenderTransfers")
+  receivedTransfers Transfer[] @relation("ReceiverTransfers")
+}
+
+model Currency {
+  id       String  @id @default(cuid())
+  code     String  @unique
+  name     String
+  symbol   String?
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+}
+
+model ExchangeRate {
+  id String @id @default(cuid())
+
+  fromCurrency String
+  toCurrency   String
+  rate         Decimal @db.Decimal(18, 6)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([fromCurrency, toCurrency])
+}
+
+model Transfer {
+  id        String @id @default(cuid())
+  reference String @unique
+
+  senderId         String
+  receiverId       String
+  createdById      String
+  deliveryOfficeId String
+
+  amount       Decimal @db.Decimal(18, 2)
+  fee          Decimal @db.Decimal(18, 2)
+  exchangeRate Decimal @db.Decimal(18, 6)
+  totalAmount  Decimal @db.Decimal(18, 2)
+
+  currency BalanceCurrency
+  notes    String?
+  deliveryMethod String @default("CASH")
+walletPhone    String?
+
+  status TransferStatus @default(PENDING)
+
+  receiverIdDocumentUrl        String?
+  receiverIdentityVerified     Boolean   @default(false)
+  receiverIdentityVerifiedAt   DateTime?
+  receiverIdentityVerifiedById String?
+
+  dispatchedAt   DateTime?
+  dispatchedById String?
+
+  arrivedAtOfficeAt   DateTime?
+  arrivedAtOfficeById String?
+
+  receivedAt   DateTime?
+  receivedById String?
+
+  sender         Customer       @relation("SenderTransfers", fields: [senderId], references: [id])
+  receiver       Customer       @relation("ReceiverTransfers", fields: [receiverId], references: [id])
+  createdBy      User           @relation("UserTransfers", fields: [createdById], references: [id])
+  deliveryOffice DeliveryOffice @relation(fields: [deliveryOfficeId], references: [id])
+
+  verifiedBy        User? @relation("IdentityVerifiedBy", fields: [receiverIdentityVerifiedById], references: [id])
+  dispatchedBy      User? @relation("DispatchedBy", fields: [dispatchedById], references: [id])
+  arrivedAtOfficeBy User? @relation("ArrivedAtOfficeBy", fields: [arrivedAtOfficeById], references: [id])
+  receivedBy        User? @relation("ReceivedBy", fields: [receivedById], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  history             TransferHistory[]
+  balanceTransactions BalanceTransaction[] @relation("TransferBalanceTransactions")
+}
+
+model TransferHistory {
+  id String @id @default(cuid())
+
+  transferId String
+  userId     String
+
+  action String
+  note   String?
+
+  createdAt DateTime @default(now())
+
+  transfer Transfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id])
+
+  @@index([transferId])
+  @@index([userId])
+}
+
+model BalanceTransaction {
+  id String @id @default(cuid())
+
+  userId        String
+  transferId    String?
+  performedById String?
+
+  amount   Decimal                @db.Decimal(18, 2)
+  type     BalanceTransactionType
+  currency BalanceCurrency?
+
+  note String?
+
+  createdAt DateTime @default(now())
+
+  user        User      @relation(fields: [userId], references: [id])
+  transfer    Transfer? @relation("TransferBalanceTransactions", fields: [transferId], references: [id], onDelete: Restrict)
+  performedBy User?     @relation("BalanceTransactionActor", fields: [performedById], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([transferId])
+  @@index([performedById])
+  @@index([currency])
+  @@index([type])
+}
+
+model Country {
+  id       String  @id @default(cuid())
+  code     String  @unique
+  name     String
+  isActive Boolean @default(true)
+
+  cities City[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model City {
+  id        String  @id @default(cuid())
+  name      String
+  countryId String
+  isActive  Boolean @default(true)
+
+  country Country @relation(fields: [countryId], references: [id], onDelete: Cascade)
+
+  deliveryOffices DeliveryOffice[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([name, countryId])
+}
+
+model DeliveryOffice {
+  id       String  @id @default(cuid())
+  name     String
+  address  String?
+  phone    String?
+  notes    String?
+  isActive Boolean @default(true)
+
+  cityId String
+
+  city City @relation(fields: [cityId], references: [id], onDelete: Cascade)
+
+  transfers Transfer[]
+
+  users User[] @relation("OfficeUsers")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([name, cityId])
+}
